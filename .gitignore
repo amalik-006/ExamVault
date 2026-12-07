@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Generated data
+storage/encrypted/*
+storage/backups/*
+!storage/encrypted/.gitkeep
+!storage/backups/.gitkeep
+
+# Logs
+*.log
