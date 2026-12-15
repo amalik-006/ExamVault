@@ -1,3 +1,6 @@
+*.db
+*.evb
+demo_out/
 # Python
 __pycache__/
 *.py[cod]
