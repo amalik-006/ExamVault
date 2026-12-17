@@ -1,0 +1,5 @@
+cryptography>=42
+reportlab>=4
+pypdf>=4
+pymysql>=1.1
+pytest>=8
