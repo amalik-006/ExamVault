@@ -90,3 +90,12 @@ audit: modify / delete / reorder / SHA-256-only rebuild / tail truncation / forg
 * Fingerprint wording: "SHA-256" -> "HMAC-SHA256 fingerprint plus plain SHA-256 payload digest".
 * "Unauthorized Resource Exploration" is not a STRIDE category; present it as an additional threat that maps to Information disclosure / Elevation of privilege.
 * Say explicitly that audit hashes are HMAC-chained with an external checkpoint, and that all keys are kept outside MySQL.
+
+## 9. Integration with app/crypto (workflow.py)
+`ExamWorkflow` connects the variants to Adina's pipeline:
+* `publish_exam(exam, bank, centres, aes_key, examlock_key)` -> one variant per centre -> `encrypt_exam(payload, aes_key, examlock_key, aad)` -> `storage/encrypted/<exam>/<centre>.evp` + `.nonce`, SHA-256 digest registered, audit entries written.
+* `release(exam, centre, aes_key, examlock_key, out_pdf, title)` -> digest check -> `decrypt_exam(...)` -> fingerprint check -> watermarked PDF -> audit entry. Every failure gives the same vague `ReleaseError`, an audit entry and an `INTEGRITY_FAILURE` alert. If the audit entry cannot be written, no PDF is released (fail closed).
+* AAD = exam id + centre id + variant id, so a package copied into another centre's slot fails AES-GCM.
+* Keys come from the caller (`key_manager.restore_key_material` after two committee shares). `centre_id` must come from the session, not the request.
+* The nonce returned by `encrypt_exam` is stored next to the package and is needed for `decrypt_exam`.
+Demo: `python scripts/exam_workflow_demo.py`. Tests: `tests/integrity/test_workflow.py` (runs with a fake pipeline always, and with the real one when `app/crypto/pipeline.py` exists).
