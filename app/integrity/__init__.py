@@ -9,3 +9,4 @@ from .leak_tracer import LeakTracer
 from .variants import (Question, Variant, VariantGenerator, VariantRegistry,
                        restore_original_order)
 from .watermark import Watermarker
+from .workflow import ExamWorkflow, ReleaseError, make_aad
