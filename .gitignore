@@ -29,3 +29,4 @@ storage/backups/*
 
 # Logs
 *.log
+demo_out_full/

@@ -28,9 +28,10 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .common import PRFStream, canonical_json, ct_equal, derive_key, hmac_sha256
-from .integrity import (VerificationResult, compute_leaves, fingerprint,
-                        payload_digest)
+from .common import canonical_json, ct_equal, derive_key
+from .elcore import ELStream, el_hash
+from .integrity import (VerificationResult, compute_leaves, elfp_leaves, elfp_root,
+                        fingerprint, payload_digest)
 
 
 class VariantCapacityError(Exception):
@@ -58,6 +59,8 @@ class Variant:
     leaves_hex: list
     answers: dict = field(default_factory=dict)    # qid -> shown option index
     min_distance: int = 0
+    elfp_leaves: list = field(default_factory=list)   # EL-FP (own algorithm), hex
+    elfp_root: str = ""
 
     def to_payload(self) -> bytes:
         return canonical_json({"v": 1, "exam_id": self.exam_id, "centre_id": self.centre_id,
@@ -71,7 +74,7 @@ def hamming(a: list, b: list) -> int:
     return sum(1 for x, y in zip(a, b) if x != y)
 
 
-def _build_variant(fp_key, exam_id, centre_id, vid, questions, order, option_orders, min_distance):
+def _build_variant(fp_key, el_key, exam_id, centre_id, vid, questions, order, option_orders, min_distance):
     shown = []
     for orig in order:
         q = questions[orig]
@@ -86,6 +89,9 @@ def _build_variant(fp_key, exam_id, centre_id, vid, questions, order, option_ord
                 shown, fingerprint(fp_key, exam_id, centre_id, vid, leaves), "",
                 [l.hex() for l in leaves], answers, min_distance)
     v.payload_digest = payload_digest(v.to_payload())
+    el = elfp_leaves(el_key, shown)
+    v.elfp_leaves = [x.hex() for x in el]
+    v.elfp_root = elfp_root(el_key, exam_id, centre_id, vid, el)
     return v
 
 
@@ -105,13 +111,17 @@ class VariantRegistry:
                 "order_json,option_json,leaves_json,created_ts) VALUES(?,?,?,?,?,?,?,?,?)",
                 (v.exam_id, v.centre_id, v.variant_id, v.fingerprint, v.payload_digest,
                  self._p(json.dumps(v.order)), self._p(json.dumps(v.option_orders)),
-                 self._p(json.dumps(v.leaves_hex)),
+                 self._p(json.dumps({"hmac": v.leaves_hex, "elfp": v.elfp_leaves, "elfp_root": v.elfp_root})),
                  datetime.now(timezone.utc).isoformat(timespec="seconds")))
 
     def _row(self, r):
+        lv = json.loads(self._u(r[7]))
+        if isinstance(lv, list):                       # rows written before EL-FP existed
+            lv = {"hmac": lv, "elfp": None, "elfp_root": None}
         return {"exam_id": r[0], "centre_id": r[1], "variant_id": r[2], "fingerprint": r[3],
                 "payload_digest": r[4], "order": json.loads(self._u(r[5])),
-                "option_orders": json.loads(self._u(r[6])), "leaves": json.loads(self._u(r[7]))}
+                "option_orders": json.loads(self._u(r[6])), "leaves": lv["hmac"],
+                "elfp_leaves": lv["elfp"], "elfp_root": lv["elfp_root"]}
 
     _COLS = "exam_id,centre_id,variant_id,fingerprint,payload_digest,order_json,option_json,leaves_json"
 
@@ -136,6 +146,7 @@ class VariantGenerator:
         self._order_key = derive_key(master_key, "variant-order")
         self._opt_key = derive_key(master_key, "variant-options")
         self._vid_key = derive_key(master_key, "variant-id")
+        self._el_key = derive_key(master_key, "variant-elfp")
         self.registry, self.ratio, self.max_attempts = registry, d_min_ratio, max_attempts
 
     # ------------------------------------------------------------ helpers
@@ -144,12 +155,12 @@ class VariantGenerator:
         for q in questions:
             k = len(q.options)
             if k >= 2:
-                s = PRFStream(self._opt_key, exam_id, centre_id, q.qid)
+                s = ELStream(self._opt_key, exam_id, centre_id, q.qid)
                 out[q.qid] = s.shuffled(range(k))
         return out
 
     def variant_id(self, exam_id, centre_id) -> str:
-        return hmac_sha256(self._vid_key, exam_id, centre_id)[:8].hex().upper()
+        return el_hash(self._vid_key, b"variant-id", exam_id, centre_id, out_len=8).hex().upper()
 
     # ----------------------------------------------------------- generate
     def generate(self, exam_id: str, centre_id: str, questions: list) -> Variant:
@@ -167,10 +178,10 @@ class VariantGenerator:
         for attempt in range(self.max_attempts):
             if attempt and attempt % 25 == 0 and need > 1:
                 need -= 1                                   # relax slowly
-            order = PRFStream(self._order_key, exam_id, centre_id, str(attempt)).shuffled(range(n))
+            order = ELStream(self._order_key, exam_id, centre_id, str(attempt)).shuffled(range(n))
             dist = min(hamming(order, r) for r in refs)
             if dist >= need:
-                v = _build_variant(self.fp_key, exam_id, centre_id, self.variant_id(exam_id, centre_id),
+                v = _build_variant(self.fp_key, self._el_key, exam_id, centre_id, self.variant_id(exam_id, centre_id),
                                    questions, order, self._option_orders(exam_id, centre_id, questions), dist)
                 self.registry.save(v)
                 return v
@@ -181,7 +192,7 @@ class VariantGenerator:
         e = self.registry.get(exam_id, centre_id)
         if not e:
             raise KeyError("no such variant")
-        return _build_variant(self.fp_key, exam_id, centre_id, e["variant_id"], questions,
+        return _build_variant(self.fp_key, self._el_key, exam_id, centre_id, e["variant_id"], questions,
                               e["order"], e["option_orders"], 0)
 
     # ------------------------------------------------------------- verify
@@ -198,12 +209,18 @@ class VariantGenerator:
             return VerificationResult(False, "payload belongs to a different exam/centre")
         leaves = compute_leaves(self.fp_key, qs)
         fp = fingerprint(self.fp_key, exam_id, centre_id, stored["variant_id"], leaves)
-        if ct_equal(fp, stored["fingerprint"]) and ct_equal(payload_digest(payload), stored["payload_digest"]):
-            return VerificationResult(True, "fingerprint and digest match the issued variant")
+        el = elfp_leaves(self._el_key, qs)
+        el_ok = True
+        if stored.get("elfp_root"):
+            el_ok = ct_equal(elfp_root(self._el_key, exam_id, centre_id, stored["variant_id"], el), stored["elfp_root"])
+        if ct_equal(fp, stored["fingerprint"]) and ct_equal(payload_digest(payload), stored["payload_digest"]) and el_ok:
+            return VerificationResult(True, "HMAC fingerprint, SHA-256 digest and EL-FP all match the issued variant")
         if len(qs) != len(stored["leaves"]):
             return VerificationResult(False, f"question count changed ({len(stored['leaves'])} -> {len(qs)})")
-        changed = [i + 1 for i, l in enumerate(leaves) if not ct_equal(l.hex(), stored["leaves"][i])]
-        return VerificationResult(False, "variant differs from the issued copy", changed)
+        changed = {i + 1 for i, l in enumerate(leaves) if not ct_equal(l.hex(), stored["leaves"][i])}
+        if stored.get("elfp_leaves"):
+            changed |= {i + 1 for i, l in enumerate(el) if not ct_equal(l.hex(), stored["elfp_leaves"][i])}
+        return VerificationResult(False, "variant differs from the issued copy", sorted(changed))
 
 
 def restore_original_order(payload: bytes, order: list, option_orders: dict) -> list:

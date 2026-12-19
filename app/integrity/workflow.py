@@ -154,6 +154,23 @@ class ExamWorkflow:
         return out_pdf
 
     # ------------------------------------------------------------- checks
+    def check_keys(self, exam_id, aes_key, examlock_key) -> bool:
+        """True if the keys decrypt at least one stored, digest-clean package of this exam.
+        Used right after the committee rebuilt the keys, so a wrong share is caught immediately
+        and nothing is written to the audit log by this check."""
+        for e in self.gen.registry.by_exam(exam_id):
+            pkg_path, nonce_path = self._paths(exam_id, e["centre_id"])
+            try:
+                if not self.files.verify(pkg_path)["ok"]:
+                    continue
+                self._decrypt(pkg_path.read_bytes(), aes_key, examlock_key,
+                              bytes.fromhex(nonce_path.read_text().strip()),
+                              make_aad(exam_id, e["centre_id"], e["variant_id"]))
+                return True
+            except Exception:
+                continue
+        return False
+
     def verify_stored(self, exam_id):
         """SHA-256 check of every stored package of an exam (feeds the dashboard)."""
         return [self.files.verify(self._paths(exam_id, e["centre_id"])[0])
