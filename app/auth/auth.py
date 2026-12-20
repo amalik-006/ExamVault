@@ -1,4 +1,5 @@
 import os
+from sys import audit
 import time
 
 from app.auth.password import (
@@ -8,20 +9,16 @@ from app.auth.password import (
 )
 class Auth:
 
-    def __init__(self, db):
+    def __init__(self, db, alerts=None, audit=None):
 
         self.db = db
-
+        self.alerts = alerts
+        self.audit = audit
         self.requests = {}
-
         self.max_attempts = 5
-
         self.lock_duration = 300
-
         self.session_duration = 1800
-
         self.rate_limit_count = 10
-
         self.rate_limit_time = 60
 
     def create_user(self, username, password,
@@ -56,7 +53,18 @@ class Auth:
             ).close()
 
         return True
-        
+
+    def security_event(self, event, username, ip):
+
+        if self.alerts is not None:
+
+            self.alerts.report_event(
+                event,
+                actor=username,
+                ip=ip,
+                details={"username": username}
+            )
+
     def rate_limit(self, ip):
 
         now = time.time()
@@ -81,13 +89,21 @@ class Auth:
         return True
     
     def login(self, username, password, ip="local"):
-
         # Check rate limit
         if not self.rate_limit(ip):
+
+            self.log_blocked(
+                username, "RATE_LIMIT_EXCEEDED", ip
+            )
+
             print("Too many requests")
             return None
 
         now = time.time()
+
+        failure = None
+        blocked = None
+        newly_locked = False
 
         with self.db.transaction():
 
@@ -99,60 +115,137 @@ class Auth:
                 (username,)
             )
 
+            # Check whether user exists
             if user is None:
+
+                failure = "Unknown user"
+
                 print("Invalid credentials")
-                return None
 
-            stored_hash = user[0]
-            attempts = user[1]
-            locked_until = user[2]
+            else:
 
-            # Check whether account is locked
-            if locked_until > now:
-                print("Account is locked")
-                return None
+                stored_hash = user[0]
+                attempts = user[1]
+                locked_until = user[2]
 
-            # Reset expired lockout
-            if locked_until != 0:
-                attempts = 0
-                locked_until = 0
+                # Check whether account is locked
+                if locked_until > now:
 
-            # Verify password using our algorithm
-            if not verify_password(password, stored_hash):
+                    blocked = "ACCOUNT_LOCKED"
 
-                attempts += 1
-
-                if attempts >= self.max_attempts:
-
-                    locked_until = now + self.lock_duration
-
-                    print("Account locked for 5 minutes")
+                    print("Account is locked")
 
                 else:
 
-                    print("Invalid credentials")
+                    # Reset expired lockout
+                    if locked_until != 0:
 
-                self.db.execute(
-                    """UPDATE users SET failed_attempts=?,
-                    locked_until=? WHERE username=?""",
-                    (attempts, locked_until, username)
-                ).close()
+                        attempts = 0
+                        locked_until = 0
 
-                return None
+                    # Verify password using our algorithm
+                    if not verify_password(password, stored_hash):
 
-            # Reset failed attempts on successful login
-            self.db.execute(
-                """UPDATE users SET failed_attempts=0,
-                locked_until=0 WHERE username=?""",
-                (username,)
-            ).close()
+                        failure = "Incorrect password"
+
+                        attempts += 1
+
+                        if attempts >= self.max_attempts:
+
+                            locked_until = now + self.lock_duration
+
+                            newly_locked = True
+
+                            print("Account locked for 5 minutes")
+
+                        else:
+
+                            print("Invalid credentials")
+
+                        self.db.execute(
+                            """UPDATE users SET failed_attempts=?,
+                            locked_until=? WHERE username=?""",
+                            (attempts, locked_until, username)
+                        ).close()
+
+                    else:
+
+                        # Reset attempts on successful login
+                        self.db.execute(
+                            """UPDATE users SET failed_attempts=0,
+                            locked_until=0 WHERE username=?""",
+                            (username,)
+                        ).close()
+
+        # Database transaction has finished
+
+        # Record failed authentication
+        if failure is not None:
+
+            self.log_failure(username, failure, ip)
+
+            if newly_locked:
+
+                self.log_blocked(
+                    username, "ACCOUNT_LOCKED", ip
+                )
+
+            return None
+
+        # Record blocked login
+        if blocked is not None:
+
+            self.log_blocked(username, blocked, ip)
+
+            return None
 
         # Create login session
         token = self.create_session(username)
 
+        # Record successful login
+        if self.audit is not None:
+
+            self.audit.append(
+                username,
+                "LOGIN_SUCCESS",
+                {"ip": ip}
+            )
+
         print("Login successful")
 
         return token
+
+    def log_failure(self, username, reason, ip):
+
+        if self.audit is not None:
+
+            self.audit.append(
+                username,
+                "LOGIN_FAILED",
+                {
+                    "reason": reason,
+                    "ip": ip
+                }
+            )
+
+        if self.alerts is not None:
+
+            self.alerts.report_event(
+                "FAILED_LOGIN",
+                actor=username,
+                ip=ip,
+                details={"reason": reason}
+            )      
+
+    def log_blocked(self, username, reason, ip):
+
+        if self.audit is not None:
+
+            self.audit.append(
+                username,
+                reason,
+                {"ip": ip}
+            )
 
     def create_session(self, username):
 
