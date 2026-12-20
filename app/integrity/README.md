@@ -114,6 +114,8 @@ Demo: `python scripts/exam_workflow_demo.py`. Tests: `tests/integrity/test_workf
 **Viva answers:** *Why not just HMAC?* Course requirement for our own mechanism; HMAC stays next to it for the audit chain. *How do you know it mixes well?* Avalanche, key sensitivity, collision and chi-square tests above. *Is it secure?* Not proven; experimental by design.
 
 ## 11. The whole system (app/distribution/service.py)
-`ExamVaultService` connects Ahmed's `Auth`, Adina's `app.crypto` and this module:
-`publish_exam` (admin) -> 3 Shamir shares returned, never stored -> `submit_share` (2 different committee members; keys are checked at once, so a wrong share is caught) -> `download` (centre id from the SESSION; the paper is decrypted, verified, watermarked) -> leak trace. Refusals (no session, wrong role, duplicate approval, malformed share, download before release, other centre's paper, decoy file, failed logins) write an audit entry and raise an alert. Keys live in memory only and expire (`key_ttl`).
-Run `python scripts/full_demo.py` for the complete before/after demonstration and `python -m pytest -q` for all tests (`tests/test_service.py` covers the whole system).
+`ExamVaultService` connects Ahmed's `Auth` + `Approvals`, Adina's `app.crypto` and this module into ONE flow:
+`publish_exam` (admin; 3 Shamir shares assigned one per committee member, never stored) -> `approve` (committee; the share must be the one assigned to that member) -> `release_exam` (admin; needs 2 different approvals, rebuilds the keys and checks that they decrypt a stored package) -> `download` (centre id from the SESSION; decrypt, verify the variant fingerprint, watermark, PDF) -> leak trace.
+Refusals (no session, wrong role, duplicate or foreign share, release without approvals, download before release, other centre's paper, decoy file, failed logins) write an audit entry and raise an alert. Keys live in memory only and expire (`key_ttl`).
+`app/distribution/access.py` (Ahmed) is the simpler flow that stores ciphertext in the `papers` table and returns plain bytes; it has no variants, watermark or leak tracing, so the integrated flow above is the one to demonstrate.
+Run `python scripts/full_demo.py` for the complete before/after demonstration and `python -m pytest -q` for all tests (`tests/test_service.py` covers the whole system on SQLite).

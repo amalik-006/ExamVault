@@ -1,10 +1,11 @@
 """
 ExamVault - complete demonstration (auth + crypto + integrity/forensics together).
-Run from the repo root:  python scripts/full_demo.py        (takes about 10 seconds: real password hashing)
+Run from the repo root:  python scripts/full_demo.py        (takes about 15 seconds: real password hashing)
 """
 import contextlib, io, os, re, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.auth.approvals import Approvals
 from app.auth.auth import Auth
 from app.distribution.service import ExamVaultService, create_auth_tables_sqlite
 from app.integrity import *
@@ -33,7 +34,7 @@ audit = AuditLog(db, os.urandom(32)); alerts = AlertManager(db, audit, sinks=[Co
 gen = VariantGenerator(os.urandom(32), VariantRegistry(db)); wm = Watermarker(os.urandom(32))
 wf = ExamWorkflow(gen, audit, FileIntegrityStore(db), wm, os.path.join(OUT, "encrypted"), alerts=alerts)
 honey = HoneytokenRegistry(db, alerts); auth = Auth(db); auth.rate_limit_count = 100
-svc = ExamVaultService(auth, wf, audit, alerts, honey); tracer = LeakTracer(gen.registry, wm); bank = make_bank(20)
+svc = ExamVaultService(auth, Approvals(auth), wf, audit, alerts, honey); tracer = LeakTracer(gen.registry, wm); bank = make_bank(20)
 
 H("0. Setup: users with roles (passwords stored with our own salted hash)")
 for u, r, c in [("admin1", "admin", None), ("com1", "committee", None), ("com2", "committee", None),
@@ -44,22 +45,27 @@ T = {u: q(svc.login, u, "StrongPass1!") for u in ("admin1", "com1", "com2", "com
 print("  everyone logged in, session tokens issued (stored only as hashes)")
 
 H("1. Admin uploads the paper: one encrypted ExamLock + AES-GCM package per centre")
-pub = svc.publish_exam(T["admin1"], "MDCAT-2026", bank, ["C-01", "C-02", "C-03"])
+COMMITTEE = ["com1", "com2", "com3"]
+pub = svc.publish_exam(T["admin1"], "MDCAT-2026", bank, ["C-01", "C-02", "C-03"], COMMITTEE)
 for p in pub["packages"]:
     print(f"  {p['centre_id']}  variant {p['variant_id']}  sha256 {p['sha256'][:16]}...")
-print(f"  {len(pub['shares'])} key shares returned to the admin to hand to the 3 committee members (not stored anywhere)")
-shares = dict(zip(["com1", "com2", "com3"], pub["shares"]))
+print(f"  {len(pub['shares'])} key shares returned to the admin, one assigned to each committee member (not stored anywhere)")
+shares = pub["shares"]
 
 H("2. BEFORE the committee approves: every shortcut is blocked")
 attempt("centre1 downloads before release", lambda: svc.download(T["centre1"], "MDCAT-2026", f"{OUT}/x.pdf"))
-attempt("centre1 tries to submit a key share", lambda: svc.submit_share(T["centre1"], "MDCAT-2026", shares["com1"]))
-attempt("committee member tries to upload a paper", lambda: svc.publish_exam(T["com1"], "X", bank, ["C-01"]))
+attempt("centre1 tries to approve with a key share", lambda: svc.approve(T["centre1"], "MDCAT-2026", shares["com1"]))
+attempt("committee member tries to upload a paper", lambda: svc.publish_exam(T["com1"], "X", bank, ["C-01"], COMMITTEE))
+attempt("admin releases without any approval", lambda: svc.release_exam(T["admin1"], "MDCAT-2026"))
 attempt("request with no session at all", lambda: svc.download("forged-token", "MDCAT-2026", f"{OUT}/x.pdf"))
 
-H("3. Committee release: 2 different members are needed")
-print("  com1 approves ->", svc.submit_share(T["com1"], "MDCAT-2026", shares["com1"]))
-attempt("com1 approves a second time", lambda: svc.submit_share(T["com1"], "MDCAT-2026", shares["com1"]))
-print("  com2 approves ->", svc.submit_share(T["com2"], "MDCAT-2026", shares["com2"]))
+H("3. Committee release: 2 different members with THEIR OWN shares are needed")
+print("  com1 approves ->", q(svc.approve, T["com1"], "MDCAT-2026", shares["com1"]))
+attempt("com1 approves a second time", lambda: q(svc.approve, T["com1"], "MDCAT-2026", shares["com1"]))
+attempt("com2 tries com1's share", lambda: q(svc.approve, T["com2"], "MDCAT-2026", shares["com1"]))
+attempt("admin releases with only 1 approval", lambda: svc.release_exam(T["admin1"], "MDCAT-2026"))
+print("  com2 approves with its own share ->", q(svc.approve, T["com2"], "MDCAT-2026", shares["com2"]))
+print("  admin releases the exam ->", q(svc.release_exam, T["admin1"], "MDCAT-2026"))
 
 H("4. Centres download their own copy (centre id comes from the SESSION)")
 for c, u in (("C-01", "centre1"), ("C-02", "centre2")):

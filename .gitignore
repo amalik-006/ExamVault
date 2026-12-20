@@ -1,4 +1,5 @@
 demo_out_workflow/
+demo_out_full/
 *.db
 *.evb
 demo_out/
@@ -29,4 +30,3 @@ storage/backups/*
 
 # Logs
 *.log
-demo_out_full/
