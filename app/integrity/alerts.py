@@ -15,6 +15,7 @@ Rules (configurable):
   INVALID_COMMITTEE_AUTH  immediate HIGH   (bad share / non-committee member)
   HONEYTOKEN_ACCESS       immediate CRITICAL (nothing legitimate ever touches a decoy)
   INTEGRITY_FAILURE       immediate CRITICAL (hash / tag / chain check failed)
+  ACCESS_DENIED           immediate MEDIUM   (right user, wrong role / no valid session)
 Escalation: 3 alerts of MEDIUM+ from the same actor within 15 min -> one extra
 HIGH "SUSPICIOUS_ACTIVITY" alert.
 Throttle: identical (kind, actor) alerts are suppressed for `cooldown` seconds so
@@ -40,6 +41,7 @@ class Kind(str, Enum):
     INVALID_COMMITTEE_AUTH = "INVALID_COMMITTEE_AUTH"
     HONEYTOKEN_ACCESS = "HONEYTOKEN_ACCESS"
     INTEGRITY_FAILURE = "INTEGRITY_FAILURE"
+    ACCESS_DENIED = "ACCESS_DENIED"
     SUSPICIOUS_ACTIVITY = "SUSPICIOUS_ACTIVITY"
 
 
@@ -56,6 +58,7 @@ DEFAULT_RULES = {
     Kind.INVALID_COMMITTEE_AUTH: Rule(((1, Severity.HIGH),)),
     Kind.HONEYTOKEN_ACCESS: Rule(((1, Severity.CRITICAL),)),
     Kind.INTEGRITY_FAILURE: Rule(((1, Severity.CRITICAL),)),
+    Kind.ACCESS_DENIED: Rule(((1, Severity.MEDIUM),)),
 }
 
 

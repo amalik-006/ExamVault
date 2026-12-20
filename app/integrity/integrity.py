@@ -21,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 
 from .common import canonical_json, ct_equal, hmac_sha256, normalize_text, sha256_hex
+from .elcore import el_hash
 
 
 # ------------------------------------------------------------------ files
@@ -93,6 +94,17 @@ def compute_leaves(fp_key: bytes, questions: list) -> list:
 def fingerprint(fp_key: bytes, exam_id: str, centre_id: str, variant_id: str, leaves: list) -> str:
     return hmac_sha256(fp_key, b"fingerprint", exam_id, centre_id, variant_id,
                        merkle_root(leaves)).hex()
+
+
+def elfp_leaves(el_key: bytes, questions: list) -> list:
+    """EL-FP (our own algorithm, elcore.py): one 16-byte fingerprint per displayed question.
+    The position is part of the input, so moving a question changes its leaf."""
+    return [el_hash(el_key, b"elfp-leaf", str(i + 1), canonical_json(question_item(q)), out_len=16)
+            for i, q in enumerate(questions)]
+
+
+def elfp_root(el_key: bytes, exam_id: str, centre_id: str, variant_id: str, leaves: list) -> str:
+    return el_hash(el_key, b"elfp-root", exam_id, centre_id, variant_id, *leaves, out_len=32).hex()
 
 
 def payload_digest(payload: bytes) -> str:
