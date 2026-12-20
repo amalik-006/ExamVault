@@ -7,10 +7,11 @@ from app.auth.password import vault_hash
 
 class Approvals:
 
-    def __init__(self, auth):
+    def __init__(self, auth, audit=None):
 
         self.auth = auth
         self.db = auth.db
+        self.audit = audit
 
         self.required = 2
 
@@ -114,10 +115,24 @@ class Approvals:
         ).get(username)
 
         if expected is None:
+
+            self.invalid_approval(
+                username,
+                exam_id,
+                "No assigned share"
+            )
+
             print("No share assigned to this member")
             return False
 
         if self.fingerprint(share) != expected:
+
+            self.invalid_approval(
+                username,
+                exam_id,
+                "Incorrect share"
+            )
+
             print("Incorrect share")
             return False
 
@@ -155,6 +170,13 @@ class Approvals:
             self.shares[exam_id] = {}
 
         self.shares[exam_id][username] = share
+        if self.audit is not None:
+
+            self.audit.append(
+                username,
+                "COMMITTEE_APPROVAL",
+                {"exam": exam_id}
+            )
 
         print("Approval recorded")
 
@@ -207,6 +229,18 @@ class Approvals:
 
         return keys
 
+    def invalid_approval(self, username, exam_id, reason):
+
+        if self.auth.alerts is not None:
+
+            self.auth.alerts.report_event(
+                "INVALID_COMMITTEE_AUTH",
+                actor=username,
+                details={
+                    "exam": exam_id,
+                    "reason": reason
+                }
+            )
 
 # Testing section
 if __name__ == "__main__":

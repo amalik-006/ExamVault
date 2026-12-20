@@ -29,6 +29,10 @@ class Access:
         self.honeytokens = HoneytokenRegistry(
             self.db, self.alerts
         )
+        self.auth.alerts = self.alerts
+        self.auth.audit = self.audit
+
+        self.approvals.audit = self.audit
 
         self.released_keys = {}
 
